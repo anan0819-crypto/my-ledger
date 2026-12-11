@@ -39,16 +39,16 @@
         </div>
         <div>
           <h1 class="text-base sm:text-lg font-bold text-slate-900 tracking-tight leading-tight">隨手記帳本</h1>
-          <p class="text-[11px] text-slate-400 hidden sm:block">8 大分類細項 · 月/年預算 · 雲端同步</p>
+          <p class="text-[11px] text-slate-400 hidden sm:block">8 大分類細項 · 月/年預算 · Google Sheets 雲端記帳</p>
         </div>
       </div>
 
       <!-- 右側狀態、同步與操作按鈕 -->
       <div class="flex flex-wrap items-center gap-1.5 sm:gap-2">
         <!-- 同步狀態徽章 -->
-        <span id="syncStatusBadge" class="inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-semibold px-2.5 py-1.5 rounded-xl bg-slate-100 text-slate-600 border border-slate-200/70">
-          <span id="syncStatusDot" class="w-2 h-2 rounded-full bg-slate-400"></span>
-          <span id="syncStatusText">本機模式</span>
+        <span id="syncStatusBadge" class="inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-semibold px-2.5 py-1.5 rounded-xl bg-amber-50 text-amber-800 border border-amber-200">
+          <span id="syncStatusDot" class="w-2 h-2 rounded-full bg-amber-500"></span>
+          <span id="syncStatusText">未連結雲端</span>
         </span>
 
         <!-- 手動立即同步按鈕 -->
@@ -417,7 +417,7 @@
   </main>
 
   <footer class="max-w-6xl w-full mx-auto px-4 sm:px-6 py-5 text-center text-xs text-slate-400">
-    支援本機快取、Google Apps Script 雲端同步與存取暗號鎖定 · 建議定期匯出 CSV / JSON 備份
+    資料統一儲存於 Google Sheets 雲端試算表 · 支援存取暗號鎖定與 CSV / JSON 匯出
   </footer>
 
   <!-- ================= 彈跳視窗與鎖定遮罩 ================= -->
@@ -505,7 +505,7 @@
             placeholder="https://script.google.com/macros/s/你的部署ID/exec"
             class="w-full px-3.5 py-2.5 text-xs sm:text-sm text-slate-800 bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-slate-900"
           />
-          <p class="text-[11px] text-slate-400 mt-1">留空則僅使用本機瀏覽器儲存（仍可設定存取暗號）。</p>
+          <p class="text-[11px] text-amber-600 font-medium mt-1">必填：請貼入 Google Apps Script /exec 網址以連結試算表（已停用本機儲存模式）。</p>
         </div>
 
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -693,12 +693,14 @@ function jsonResponse(obj) {
 
       // ---------- 1. 儲存鍵值與 8 大支出主分類 × 31 個細項 ----------
       const STORAGE_KEYS = {
-        TRANSACTIONS: 'tw_ledger_transactions_v2',
-        MONTHLY_BUDGET: 'tw_ledger_monthly_budget_v2',
-        YEARLY_BUDGET: 'tw_ledger_yearly_budget_v2',
-        CLOUD_CONFIG: 'tw_ledger_cloud_config_v1',
-        LAST_UPDATED_AT: 'tw_ledger_last_updated_at_v1'
+        CLOUD_CONFIG: 'tw_ledger_cloud_config_v1'
       };
+      const LEGACY_LOCAL_KEYS = [
+        'tw_ledger_transactions_v2',
+        'tw_ledger_monthly_budget_v2',
+        'tw_ledger_yearly_budget_v2',
+        'tw_ledger_last_updated_at_v1'
+      ];
 
       const EXPENSE_CATEGORIES = [
         {
@@ -908,9 +910,12 @@ function jsonResponse(obj) {
         updateLockUI();
       }
 
-      // ---------- 5. 本機儲存與雲端同步 ----------
-      function loadFromStorage() {
+      // ---------- 5. 雲端連線設定與 Google Sheets 同步 ----------
+      function loadCloudConfig() {
         try {
+          // 清除舊版殘留的本機帳目快取，確保資料統一由 Google Sheets 管理
+          LEGACY_LOCAL_KEYS.forEach(k => localStorage.removeItem(k));
+
           const rawCloud = localStorage.getItem(STORAGE_KEYS.CLOUD_CONFIG);
           if (rawCloud) {
             const parsedCloud = JSON.parse(rawCloud);
@@ -923,56 +928,9 @@ function jsonResponse(obj) {
           if (state.cloudConfig.accessPin && state.cloudConfig.accessPin.trim() !== '') {
             state.isLocked = true;
           }
-
-          const rawTx = localStorage.getItem(STORAGE_KEYS.TRANSACTIONS);
-          if (rawTx) {
-            const parsedTx = JSON.parse(rawTx);
-            if (Array.isArray(parsedTx)) {
-              state.transactions = parsedTx.map(t => {
-                if (t.type === 'expense') {
-                  const cat = getCategoryInfo('expense', t.category);
-                  const validSub = cat.subCategories && cat.subCategories.includes(t.subCategory)
-                    ? t.subCategory
-                    : (cat.subCategories ? cat.subCategories[0] : '其他支出');
-                  return { ...t, subCategory: validSub };
-                }
-                return { ...t, subCategory: '' };
-              });
-            }
-          }
-
-          const rawMonthly = localStorage.getItem(STORAGE_KEYS.MONTHLY_BUDGET);
-          if (rawMonthly !== null && !isNaN(Number(rawMonthly))) {
-            state.monthlyBudget = Number(rawMonthly);
-          }
-
-          const rawYearly = localStorage.getItem(STORAGE_KEYS.YEARLY_BUDGET);
-          if (rawYearly !== null && !isNaN(Number(rawYearly))) {
-            state.yearlyBudget = Number(rawYearly);
-          } else {
-            state.yearlyBudget = state.monthlyBudget * 12;
-          }
-
-          const lastTs = localStorage.getItem(STORAGE_KEYS.LAST_UPDATED_AT);
-          if (lastTs) {
-            state.lastUpdatedAt = lastTs;
-          }
         } catch (err) {
-          console.error('讀取本機資料失敗:', err);
-          showToast('讀取本機快取時發生異常', 'error');
-        }
-      }
-
-      function saveLocalCache() {
-        try {
-          localStorage.setItem(STORAGE_KEYS.TRANSACTIONS, JSON.stringify(state.transactions));
-          localStorage.setItem(STORAGE_KEYS.MONTHLY_BUDGET, String(state.monthlyBudget));
-          localStorage.setItem(STORAGE_KEYS.YEARLY_BUDGET, String(state.yearlyBudget));
-          if (state.lastUpdatedAt) {
-            localStorage.setItem(STORAGE_KEYS.LAST_UPDATED_AT, state.lastUpdatedAt);
-          }
-        } catch (err) {
-          console.error('寫入本機快取失敗:', err);
+          console.error('讀取雲端連線設定失敗:', err);
+          showToast('讀取雲端連線設定時發生異常', 'error');
         }
       }
 
@@ -982,6 +940,22 @@ function jsonResponse(obj) {
         } catch (err) {
           console.error('儲存雲端設定失敗:', err);
         }
+      }
+
+      function openCloudModal() {
+        document.getElementById('gasUrlInput').value = state.cloudConfig.gasUrl || '';
+        document.getElementById('accessPinInput').value = state.cloudConfig.accessPin || '';
+        updateSyncStatusUI(state.syncStatus);
+        document.getElementById('cloudModal').classList.remove('hidden');
+      }
+
+      function ensureCloudConnected() {
+        if ((state.cloudConfig.gasUrl || '').trim()) {
+          return true;
+        }
+        showToast('請先設定 Google Apps Script 網址以連結試算表', 'error');
+        openCloudModal();
+        return false;
       }
 
       function updateSyncStatusUI(status, customText) {
@@ -995,9 +969,9 @@ function jsonResponse(obj) {
         syncIcon.classList.remove('animate-spin');
 
         if (!state.cloudConfig.gasUrl) {
-          badge.className = 'inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-semibold px-2.5 py-1.5 rounded-xl bg-slate-100 text-slate-600 border border-slate-200/70';
-          dot.className = 'w-2 h-2 rounded-full bg-slate-400';
-          text.textContent = customText || '本機模式';
+          badge.className = 'inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-semibold px-2.5 py-1.5 rounded-xl bg-amber-50 text-amber-800 border border-amber-200';
+          dot.className = 'w-2 h-2 rounded-full bg-amber-500';
+          text.textContent = customText || '未連結雲端';
         } else if (status === 'syncing') {
           badge.className = 'inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-semibold px-2.5 py-1.5 rounded-xl bg-blue-50 text-blue-700 border border-blue-200';
           dot.className = 'w-2 h-2 rounded-full bg-blue-500 animate-pulse';
@@ -1010,7 +984,7 @@ function jsonResponse(obj) {
         } else if (status === 'offline') {
           badge.className = 'inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-semibold px-2.5 py-1.5 rounded-xl bg-amber-50 text-amber-800 border border-amber-200';
           dot.className = 'w-2 h-2 rounded-full bg-amber-500';
-          text.textContent = customText || '離線暫存';
+          text.textContent = customText || '連線失敗';
         } else {
           badge.className = 'inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-semibold px-2.5 py-1.5 rounded-xl bg-rose-50 text-rose-700 border border-rose-200';
           dot.className = 'w-2 h-2 rounded-full bg-rose-500';
@@ -1020,7 +994,7 @@ function jsonResponse(obj) {
         if (lastInfo) {
           lastInfo.textContent = state.lastUpdatedAt
             ? `最後同步：${new Date(state.lastUpdatedAt).toLocaleString('zh-TW')}`
-            : (state.cloudConfig.gasUrl ? '尚未完成首次同步' : '未設定 Google Apps Script 網址');
+            : (state.cloudConfig.gasUrl ? '尚未完成首次同步' : '尚未設定 Google Apps Script 網址');
         }
       }
 
@@ -1028,11 +1002,11 @@ function jsonResponse(obj) {
         const url = (state.cloudConfig.gasUrl || '').trim();
         if (!url) {
           if (!silent) showToast('請先填入 Google Apps Script 網址', 'error');
-          updateSyncStatusUI('local');
+          updateSyncStatusUI('unconfigured');
           return false;
         }
 
-        updateSyncStatusUI('syncing', '下載中...');
+        updateSyncStatusUI('syncing', '讀取中...');
         try {
           const sep = url.includes('?') ? '&' : '?';
           const res = await fetch(`${url}${sep}action=get&t=${Date.now()}`, { method: 'GET' });
@@ -1042,7 +1016,16 @@ function jsonResponse(obj) {
 
           if (json.data && typeof json.data === 'object') {
             if (Array.isArray(json.data.transactions)) {
-              state.transactions = json.data.transactions;
+              state.transactions = json.data.transactions.map(t => {
+                if (t.type === 'expense') {
+                  const cat = getCategoryInfo('expense', t.category);
+                  const validSub = cat.subCategories && cat.subCategories.includes(t.subCategory)
+                    ? t.subCategory
+                    : (cat.subCategories ? cat.subCategories[0] : '其他支出');
+                  return { ...t, subCategory: validSub };
+                }
+                return { ...t, subCategory: '' };
+              });
             }
             if (typeof json.data.monthlyBudget === 'number') {
               state.monthlyBudget = json.data.monthlyBudget;
@@ -1051,10 +1034,9 @@ function jsonResponse(obj) {
               state.yearlyBudget = json.data.yearlyBudget;
             }
             state.lastUpdatedAt = json.updatedAt || new Date().toISOString();
-            saveLocalCache();
             refreshAllViews();
           } else {
-            // 雲端尚無資料時，將本機資料推送上去
+            // 雲端尚無資料時，初始化試算表結構
             await pushToCloud(true);
           }
 
@@ -1063,8 +1045,8 @@ function jsonResponse(obj) {
           return true;
         } catch (err) {
           console.error('雲端下載失敗:', err);
-          updateSyncStatusUI('offline', '離線/連線失敗');
-          if (!silent) showToast('無法連線至雲端，目前顯示本機快取', 'error');
+          updateSyncStatusUI('offline', '連線失敗');
+          if (!silent) showToast('無法連線至 Google Sheets，請檢查網路或網址', 'error');
           return false;
         }
       }
@@ -1109,11 +1091,12 @@ function jsonResponse(obj) {
       async function pushToCloud(silent = false) {
         const url = (state.cloudConfig.gasUrl || '').trim();
         if (!url) {
-          updateSyncStatusUI('local');
+          updateSyncStatusUI('unconfigured');
+          if (!silent) showToast('請先填入 Google Apps Script 網址', 'error');
           return false;
         }
 
-        updateSyncStatusUI('syncing', '上傳中...');
+        updateSyncStatusUI('syncing', '寫入雲端...');
         const payload = {
           transactions: state.transactions,
           monthlyBudget: state.monthlyBudget,
@@ -1132,23 +1115,21 @@ function jsonResponse(obj) {
           if (!json.ok) throw new Error(json.error || '儲存失敗');
 
           state.lastUpdatedAt = json.updatedAt || new Date().toISOString();
-          saveLocalCache();
           updateSyncStatusUI('synced');
           if (!silent) showToast('已同步儲存至 Google Sheets');
           return true;
         } catch (err) {
           console.error('雲端上傳失敗:', err);
-          updateSyncStatusUI('offline', '待同步');
-          if (!silent) showToast('雲端同步暫時失敗，已保留於本機快取', 'error');
+          updateSyncStatusUI('error', '寫入失敗');
+          if (!silent) showToast('無法寫入 Google Sheets，請檢查網路或 Apps Script 設定', 'error');
           return false;
         }
       }
 
-      function persistData(syncCloud = true) {
-        saveLocalCache();
-        if (syncCloud && state.cloudConfig.gasUrl) {
-          pushToCloud(true);
-        }
+      function persistData() {
+        if (!ensureCloudConnected()) return false;
+        pushToCloud(true);
+        return true;
       }
 
       // ---------- 6. 表單介面渲染（8 大分類 × 細項） ----------
@@ -1856,6 +1837,7 @@ function jsonResponse(obj) {
       // ---------- 11. 紀錄新增、編輯與刪除 ----------
       function handleFormSubmit(e) {
         e.preventDefault();
+        if (!ensureCloudConnected()) return;
 
         const amountVal = Number(document.getElementById('amountInput').value);
         const dateVal = document.getElementById('dateInput').value;
@@ -1967,6 +1949,7 @@ function jsonResponse(obj) {
 
       // ---------- 12. 範例資料、CSV / JSON 匯出與匯入 ----------
       function loadDemoData() {
+        if (!ensureCloudConnected()) return;
         const ym = state.selectedMonth;
         const demoItems = [
           { type: 'income', amount: 52000, category: 'salary', subCategory: '', payment: 'transfer', date: `${ym}-05`, note: '本月薪資入帳' },
@@ -2215,12 +2198,7 @@ function jsonResponse(obj) {
 
         // 雲端同步與暗號設定彈窗
         const cloudModal = document.getElementById('cloudModal');
-        document.getElementById('openCloudModalBtn').addEventListener('click', () => {
-          document.getElementById('gasUrlInput').value = state.cloudConfig.gasUrl || '';
-          document.getElementById('accessPinInput').value = state.cloudConfig.accessPin || '';
-          updateSyncStatusUI(state.syncStatus);
-          cloudModal.classList.remove('hidden');
-        });
+        document.getElementById('openCloudModalBtn').addEventListener('click', openCloudModal);
 
         document.getElementById('closeCloudModalBtn').addEventListener('click', () => {
           cloudModal.classList.add('hidden');
@@ -2240,8 +2218,8 @@ function jsonResponse(obj) {
             showToast('已儲存雲端設定，開始同步...');
             await pullFromCloud(false);
           } else {
-            updateSyncStatusUI('local');
-            showToast('已更新設定');
+            updateSyncStatusUI('unconfigured');
+            showToast('請填入 Google Apps Script 網址以連結試算表', 'error');
           }
         });
 
@@ -2346,19 +2324,23 @@ function jsonResponse(obj) {
 
       // ---------- 14. 初始化 ----------
       async function init() {
-        loadFromStorage();
+        loadCloudConfig();
         document.getElementById('dateInput').value = getTodayDateString();
         populateFilterCategoryDropdown();
         updateFormTypeUI();
         renderPaymentButtons();
         updateLockUI();
-        updateSyncStatusUI(state.cloudConfig.gasUrl ? 'syncing' : 'local');
+        updateSyncStatusUI(state.cloudConfig.gasUrl ? 'syncing' : 'unconfigured');
         bindEvents();
         refreshAllViews();
 
-        // 若已設定 Google Apps Script 且目前未被暗號鎖定，自動從雲端抓取最新帳目
-        if (state.cloudConfig.gasUrl && !state.isLocked) {
-          await pullFromCloud(true);
+        if (!state.isLocked) {
+          if (state.cloudConfig.gasUrl) {
+            await pullFromCloud(true);
+          } else {
+            openCloudModal();
+            showToast('請先填入 Google Apps Script 網址以連結試算表', 'error');
+          }
         }
       }
 
